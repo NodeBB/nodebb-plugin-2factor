@@ -23,7 +23,7 @@
   },
   "readmeFilename": "README.md",
   "nbbpm": {
-    "compatibility": "^4.14.0"
+    "compatibility": "^4.17.1"
   },
   "dependencies": {
     "arraybuffer-to-string": "^1.0.2",
