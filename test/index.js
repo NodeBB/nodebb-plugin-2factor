@@ -138,12 +138,26 @@ describe('nodebb-plugin-2factor', () => {
 			registration = result.body.response;
 		});
 
+		it('should reject registration without the account password', async function () {
+			this.timeout(30000);
+			// Overwriting/enrolling a factor requires re-authentication even when
+			// the session is fully authenticated (tfa = true).
+			const token = notp.totp.gen(registration.key);
+			const result = await request.post(`${nconf.get('url')}/api/v3/plugins/2factor/totp/register`, {
+				body: { key: registration.key, token },
+				jar,
+				headers: { 'x-csrf-token': csrf_token },
+			});
+			assert.equal(result.response.statusCode, 401);
+			assert.ok(!(await plugin.hasTotp(uid)));
+		});
+
 		it('should reject an invalid token via POST', async function () {
 			this.timeout(30000);
 			// Non-numeric token: TOTP codes are always 6 digits, so this can never
 			// verify within notp's ±6 period window (avoids a flaky numeric guess).
 			const result = await request.post(`${nconf.get('url')}/api/v3/plugins/2factor/totp/register`, {
-				body: { key: registration.key, token: 'abcdef' },
+				body: { key: registration.key, token: 'abcdef', password: 'tfaPass123' },
 				jar,
 				headers: { 'x-csrf-token': csrf_token },
 			});
@@ -155,7 +169,7 @@ describe('nodebb-plugin-2factor', () => {
 			this.timeout(30000);
 			const token = notp.totp.gen(registration.key);
 			const result = await request.post(`${nconf.get('url')}/api/v3/plugins/2factor/totp/register`, {
-				body: { key: registration.key, token },
+				body: { key: registration.key, token, password: 'tfaPass123' },
 				jar,
 				headers: { 'x-csrf-token': csrf_token },
 			});
@@ -247,6 +261,7 @@ describe('nodebb-plugin-2factor', () => {
 					},
 					clientExtensionResults: {},
 					deviceName: 'Test key',
+					password: 'tfaPass123',
 				},
 				headers: { 'x-csrf-token': csrf_token },
 			});
@@ -257,6 +272,20 @@ describe('nodebb-plugin-2factor', () => {
 			assert.ok(devices.some(d => d.id === id));
 			const pem = await plugin.getAuthnPublicKey(uid, id);
 			assert.ok(pem.startsWith('-----BEGIN PUBLIC KEY'));
+		});
+
+		it('should reject registration without the account password', async function () {
+			this.timeout(30000);
+			const postRes = await request.post(`${nconf.get('url')}/api/v3/plugins/2factor/authn/register`, {
+				jar,
+				body: {
+					id: b64url(Buffer.from('test-cred-id-0001')),
+					rawId: b64url(Buffer.from('test-cred-id-0001')),
+					response: { attestationObject: 'bogus', clientDataJSON: 'bogus' },
+				},
+				headers: { 'x-csrf-token': csrf_token },
+			});
+			assert.equal(postRes.response.statusCode, 401);
 		});
 	});
 

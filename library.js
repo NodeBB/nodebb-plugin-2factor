@@ -209,7 +209,7 @@ plugin.addRoutes = async ({ router, middleware, helpers }) => {
 		helpers.formatApiResponse(200, res);
 	});
 
-	routeHelpers.setupApiRoute(router, 'post', '/2factor/authn/register', middlewares, async (req, res) => {
+	routeHelpers.setupApiRoute(router, 'post', '/2factor/authn/register', [...middlewares, pluginMiddlewares.requirePassword], async (req, res) => {
 		const attestationExpectations = {
 			challenge: req.session.registrationRequest.challenge,
 			origin: `${nconf.get('url_parsed').protocol}//${nconf.get('url_parsed').host}`,
@@ -300,7 +300,7 @@ plugin.addRoutes = async ({ router, middleware, helpers }) => {
 		helpers.formatApiResponse(200, res, { qr, key, encodedKey });
 	});
 
-	routeHelpers.setupApiRoute(router, 'post', '/2factor/totp/register', middlewares, async (req, res) => {
+	routeHelpers.setupApiRoute(router, 'post', '/2factor/totp/register', [...middlewares, pluginMiddlewares.requirePassword], async (req, res) => {
 		const { key, token } = req.body;
 		const confirmed = typeof key === 'string' && typeof token === 'string' && notp.totp.verify(token, key);
 		if (!confirmed) {

@@ -19,7 +19,11 @@ define('forum/account/2factor', ['api', 'alerts', 'modals', 'benchpress'], funct
 		}
 	};
 
-	Settings.setupTotp = async function () {
+	Settings.setupTotp = function () {
+		Settings.withPassword((password) => Settings.requestTotpRegistration(password));
+	};
+
+	Settings.requestTotpRegistration = async function (password) {
 		let data;
 		try {
 			data = await api.get('/plugins/2factor/totp/register');
@@ -36,12 +40,12 @@ define('forum/account/2factor', ['api', 'alerts', 'modals', 'benchpress'], funct
 		const codeEl = modal.find('.2fa-confirm');
 
 		confirmEl.on('click', function () {
-			Settings.verifyTotp(data.key, codeEl.val().replace(/\s/g, ''), modal);
+			Settings.verifyTotp(data.key, codeEl.val().replace(/\s/g, ''), modal, password);
 		});
 
 		formEl.on('submit', function (e) {
 			e.preventDefault();
-			Settings.verifyTotp(data.key, codeEl.val().replace(/\s/g, ''), modal);
+			Settings.verifyTotp(data.key, codeEl.val().replace(/\s/g, ''), modal, password);
 		});
 
 		modal.on('shown.bs.modal', function () {
@@ -166,64 +170,68 @@ define('forum/account/2factor', ['api', 'alerts', 'modals', 'benchpress'], funct
 
 	Settings.setupAuthn = function () {
 		const self = this;
-		self.classList.add('text-muted');
-		modals.prompt('[[2factor:authn.register.prompt]]', async function (deviceName) {
-			const modal = await modals.dialog({
-				message: '[[2factor:authn.modal.content]]',
-				closeButton: false,
-				className: 'text-center',
+		Settings.withPassword((password) => {
+			self.classList.add('text-muted');
+			modals.prompt('[[2factor:authn.register.prompt]]', async function (deviceName) {
+				const modal = await modals.dialog({
+					message: '[[2factor:authn.modal.content]]',
+					closeButton: false,
+					className: 'text-center',
+				});
+				let request;
+				try {
+					request = await api.get('/plugins/2factor/authn/register', {});
+				} catch (e) {
+					modal.modal('hide');
+					self.classList.remove('text-muted');
+					alerts.error(e);
+					return;
+				}
+				try {
+					// WebAuthn requires user.id and challenge as BufferSource (Uint8Array)
+					request.user.id = base64urlToUint8Array(request.user.id);
+					request.challenge = base64urlToUint8Array(request.challenge);
+					const response = await navigator.credentials.create({
+						publicKey: request,
+					});
+					modal.modal('hide');
+
+					// Encode binary fields for JSON transmission
+					const payload = {
+						id: response.id,
+						rawId: arrayBufferToBase64url(response.rawId),
+						response: {
+							attestationObject: arrayBufferToBase64url(response.response.attestationObject),
+							clientDataJSON: arrayBufferToBase64url(response.response.clientDataJSON),
+						},
+						clientExtensionResults: response.getClientExtensionResults(),
+						deviceName: deviceName && deviceName.trim() ? deviceName.trim() : undefined,
+						password,
+					};
+
+					api.post('/plugins/2factor/authn/register', payload).then(() => {
+						alerts.success('[[2factor:authn.success]]');
+						Settings.renderDevicesList();
+						ajaxify.refresh();
+					}).catch(alerts.error);
+				} catch (e) {
+					modal.modal('hide');
+					self.classList.remove('text-muted');
+					alerts.alert({
+						title: '[[2factor:authn.error]]',
+						message: e.message ? `(${e.name}) ${e.message}` : '[[2factor:authn.error.detail]]',
+						timeout: 5000,
+					});
+				}
 			});
-			let request;
-			try {
-				request = await api.get('/plugins/2factor/authn/register', {});
-			} catch (e) {
-				modal.modal('hide');
-				self.classList.remove('text-muted');
-				alerts.error(e);
-				return;
-			}
-			try {
-				// WebAuthn requires user.id and challenge as BufferSource (Uint8Array)
-				request.user.id = base64urlToUint8Array(request.user.id);
-				request.challenge = base64urlToUint8Array(request.challenge);
-				const response = await navigator.credentials.create({
-					publicKey: request,
-				});
-				modal.modal('hide');
-
-				// Encode binary fields for JSON transmission
-				const payload = {
-					id: response.id,
-					rawId: arrayBufferToBase64url(response.rawId),
-					response: {
-						attestationObject: arrayBufferToBase64url(response.response.attestationObject),
-						clientDataJSON: arrayBufferToBase64url(response.response.clientDataJSON),
-					},
-					clientExtensionResults: response.getClientExtensionResults(),
-					deviceName: deviceName && deviceName.trim() ? deviceName.trim() : undefined,
-				};
-
-				api.post('/plugins/2factor/authn/register', payload).then(() => {
-					alerts.success('[[2factor:authn.success]]');
-					Settings.renderDevicesList();
-					ajaxify.refresh();
-				}).catch(alerts.error);
-			} catch (e) {
-				modal.modal('hide');
-				self.classList.remove('text-muted');
-				alerts.alert({
-					title: '[[2factor:authn.error]]',
-					message: e.message ? `(${e.name}) ${e.message}` : '[[2factor:authn.error.detail]]',
-					timeout: 5000,
-				});
-			}
 		});
 	};
 
-	Settings.verifyTotp = function (key, token, modal) {
+	Settings.verifyTotp = function (key, token, modal, password) {
 		api.post('/plugins/2factor/totp/register', {
 			key: key,
 			token: token,
+			password,
 		}).then(() => {
 			modal.modal('hide');
 			ajaxify.refresh();
