@@ -628,8 +628,11 @@ async function userOwnsWebauthId(uid, id) {
 	return await db.isObjectField(`2factor:webauthn:${uid}`, id);
 }
 
-plugin.isBearerAuth = req =>
-	!!req.loggedIn && typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+// Only trust bearer auth when NodeBB core has actually verified the token
+// (core sets req.bearerTokenVerified in middleware/user.js after Auth.verifyToken
+// succeeds). Sniffing the raw header is unsafe: an arbitrary `Authorization: Bearer ...`
+// value sent alongside a pre-second-factor session cookie would bypass 2FA enforcement.
+plugin.isBearerAuth = req => !!req.loggedIn && !!req.bearerTokenVerified;
 
 plugin.overrideUid = async ({ req, locals }) => {
 	if (plugin.isBearerAuth(req)) {

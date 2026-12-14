@@ -646,21 +646,30 @@ describe('nodebb-plugin-2factor', () => {
 			await plugin.save(uid, totpKey);
 		});
 
-		it('isBearerAuth should detect bearer token requests only', () => {
-			assert.ok(plugin.isBearerAuth({ loggedIn: true, headers: { authorization: 'Bearer abc123' } }));
+		it('isBearerAuth must only trust a core-verified token, never a raw header', () => {
+			assert.ok(!plugin.isBearerAuth({ loggedIn: true, headers: { authorization: 'Bearer totally-fake' } }), 'unverified bearer header must not be trusted');
 			assert.ok(!plugin.isBearerAuth({ loggedIn: true, headers: { authorization: 'Basic abc123' } }), 'Basic auth is not bearer');
 			assert.ok(!plugin.isBearerAuth({ loggedIn: true, headers: {} }), 'no auth header is not bearer');
-			assert.ok(!plugin.isBearerAuth({ loggedIn: false, headers: { authorization: 'Bearer abc123' } }), 'not logged in is not bearer');
-			assert.ok(!plugin.isBearerAuth({ loggedIn: true, headers: { authorization: 123 } }), 'non-string header is not bearer');
+			assert.ok(!plugin.isBearerAuth({ loggedIn: false, bearerTokenVerified: true }), 'flag without a logged-in request should not count');
+			assert.ok(plugin.isBearerAuth({ loggedIn: true, bearerTokenVerified: true }), 'core-verified bearer token is trusted');
 		});
 
-		it('overrideUid should not zero the uid for a bearer token request', async function () {
+		it('overrideUid should not zero the uid for a verified bearer token request', async function () {
 			this.timeout(30000);
-			const req = { uid, loggedIn: true, session: {}, headers: { authorization: 'Bearer abc123' } };
+			const req = { uid, loggedIn: true, bearerTokenVerified: true, session: {}, headers: { authorization: 'Bearer abc123' } };
 			const locals = {};
 			const result = await plugin.overrideUid({ req, locals });
-			assert.equal(result.req.uid, uid, 'uid must not be zeroed for bearer tokens');
+			assert.equal(result.req.uid, uid, 'uid must not be zeroed for verified bearer tokens');
 			assert.ok(!('2factor' in result.locals), 'no 2factor challenge should be set');
+		});
+
+		it('overrideUid should zero the uid for a cookie session carrying a spoofed bearer header', async function () {
+			this.timeout(30000);
+			const req = { uid, loggedIn: true, session: {}, headers: { authorization: 'Bearer totally-fake' } };
+			const locals = {};
+			const result = await plugin.overrideUid({ req, locals });
+			assert.equal(result.req.uid, 0, 'a spoofed bearer header must not exempt the session');
+			assert.equal(result.locals['2factor'], uid, 'a 2factor challenge should be set');
 		});
 
 		it('overrideUid should zero the uid for a cookie session without 2FA', async function () {
@@ -670,6 +679,63 @@ describe('nodebb-plugin-2factor', () => {
 			const result = await plugin.overrideUid({ req, locals });
 			assert.equal(result.req.uid, 0, 'uid should be zeroed for a cookie session without 2FA');
 			assert.equal(result.locals['2factor'], uid, 'a 2factor challenge should be set');
+		});
+	});
+
+	describe('bearer header cannot bypass 2FA enforcement (regression)', () => {
+		const groupName = '2fa-bearer-bypass-group';
+		let uid;
+		let jar;
+
+		before(async function () {
+			this.timeout(30000);
+			await groups.create({ name: groupName });
+			uid = await user.create({ username: 'tfabearerbypass', password: 'tfaPass123', gdpr_consent: true });
+			await groups.join(groupName, uid);
+			await meta.settings.set('2factor', { tfaEnforcedGroups: JSON.stringify([groupName]) });
+
+			// password-only login: session cookie exists, second factor not completed
+			jar = (await helpers.loginUser('tfabearerbypass', 'tfaPass123')).jar;
+		});
+
+		after(async function () {
+			this.timeout(30000);
+			await meta.settings.set('2factor', { tfaEnforcedGroups: '[]' });
+		});
+
+		it('should challenge a pre-2FA session carrying an arbitrary bearer header', async function () {
+			this.timeout(30000);
+			const result = await request.get(`${nconf.get('url')}/api/categories`, {
+				jar,
+				headers: { authorization: 'Bearer totally-fake-token' },
+			});
+			assert.equal(result.response.statusCode, 200);
+			assert.ok(result.response.headers['x-redirect'], 'expected a second-factor challenge, not a bypassed response');
+			const redirect = decodeURIComponent(result.response.headers['x-redirect']);
+			assert.ok(redirect.includes('/user/tfabearerbypass/2factor'), `expected redirect to the 2FA page, got: ${redirect}`);
+		});
+
+		it('should still exempt a request carrying a verified bearer token', async function () {
+			this.timeout(30000);
+			const api = nodebb.require('./src/api');
+			const token = await api.utils.tokens.generate({ uid, description: 'regression test token' });
+			const result = await request.get(`${nconf.get('url')}/api/categories`, {
+				headers: { authorization: `Bearer ${token}` },
+			});
+			assert.equal(result.response.statusCode, 200);
+			assert.ok(!result.response.headers['x-redirect'], 'a verified bearer token must remain exempt from the 2FA challenge');
+		});
+
+		it('should still exempt a session carrying its own verified bearer token', async function () {
+			this.timeout(30000);
+			const api = nodebb.require('./src/api');
+			const token = await api.utils.tokens.generate({ uid, description: 'regression test token 2' });
+			const result = await request.get(`${nconf.get('url')}/api/categories`, {
+				jar,
+				headers: { authorization: `Bearer ${token}` },
+			});
+			assert.equal(result.response.statusCode, 200);
+			assert.ok(!result.response.headers['x-redirect'], 'a verified bearer token must remain exempt even alongside a session cookie');
 		});
 	});
 });
