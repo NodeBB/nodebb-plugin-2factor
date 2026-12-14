@@ -767,4 +767,90 @@ describe('nodebb-plugin-2factor', () => {
 			assert.ok(!result.response.headers['x-redirect'], 'a verified bearer token must remain exempt even alongside a session cookie');
 		});
 	});
+
+	describe('legacy API routes enforce the second factor (regression)', () => {
+		const totpKey = 'JBSWY3DPEHPK3PXP';
+		let uid;
+		let jar;
+
+		before(async function () {
+			this.timeout(30000);
+			uid = await user.create({ username: 'tfalegacyapi', password: 'tfaPass123', gdpr_consent: true });
+			await plugin.save(uid, totpKey);
+			assert(await plugin.hasKey(uid));
+
+			// password-only login: the second factor is intentionally not completed
+			jar = (await helpers.loginUser('tfalegacyapi', 'tfaPass123')).jar;
+		});
+
+		it('should block legacy API routes for a session pending the second factor', async function () {
+			this.timeout(30000);
+			const self = await request.get(`${nconf.get('url')}/api/self`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.equal(self.response.statusCode, 401);
+
+			const unread = await request.get(`${nconf.get('url')}/api/unread/total`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.equal(unread.response.statusCode, 401);
+		});
+
+		it('should block legacy admin API routes for a session pending the second factor', async function () {
+			this.timeout(30000);
+			await groups.join('administrators', uid);
+
+			const config = await request.get(`${nconf.get('url')}/api/admin/config`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.equal(config.response.statusCode, 401);
+
+			const csv = await request.get(`${nconf.get('url')}/api/admin/users/csv`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.equal(csv.response.statusCode, 401);
+		});
+	});
+
+	describe('enforced-group enrolment routes cannot be bypassed via query string', () => {
+		const groupName = '2fa-query-bypass-group';
+		let jar;
+
+		before(async function () {
+			this.timeout(30000);
+			await groups.create({ name: groupName });
+			const uid = await user.create({ username: 'tfaquerybypass', password: 'tfaPass123', gdpr_consent: true });
+			await groups.join(groupName, uid);
+			await meta.settings.set('2factor', { tfaEnforcedGroups: JSON.stringify([groupName]) });
+
+			// password-only login: no factor enrolled yet
+			jar = (await helpers.loginUser('tfaquerybypass', 'tfaPass123')).jar;
+		});
+
+		after(async function () {
+			this.timeout(30000);
+			await meta.settings.set('2factor', { tfaEnforcedGroups: '[]' });
+		});
+
+		it('should still redirect to enrolment when ?2factor is appended to a page URL', async function () {
+			this.timeout(30000);
+			const result = await request.get(`${nconf.get('url')}/categories?2factor`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.ok([302, 307].includes(result.response.statusCode), `expected a redirect, got ${result.response.statusCode}`);
+			const location = decodeURIComponent(result.response.headers.location || '');
+			assert.ok(location.includes('/user/tfaquerybypass/2factor'), `expected redirect to the enrolment page, got: ${location}`);
+		});
+
+		it('should still redirect legacy API routes for an enforced user without a key', async function () {
+			this.timeout(30000);
+			const result = await request.get(`${nconf.get('url')}/api/self`, { jar });
+			assert.equal(result.response.statusCode, 200);
+			const redirect = decodeURIComponent(result.response.headers['x-redirect'] || '');
+			assert.ok(redirect.includes('/user/tfaquerybypass/2factor'), `expected x-redirect to the enrolment page, got: ${redirect}`);
+		});
+
+		it('should still allow the enrolment page itself', async function () {
+			this.timeout(30000);
+			const result = await request.get(`${nconf.get('url')}/user/tfaquerybypass/2factor`, { jar, maxRedirect: 0, redirect: 'manual' });
+			assert.equal(result.response.statusCode, 200);
+		});
+
+		it('should still allow the enrolment API endpoints', async function () {
+			this.timeout(30000);
+			const result = await request.get(`${nconf.get('url')}/api/v3/plugins/2factor/totp/register`, { jar });
+			assert.equal(result.response.statusCode, 200);
+			assert.ok(result.body.response.key);
+		});
+	});
 });

@@ -690,7 +690,11 @@ plugin.check = async ({ req, res }) => {
 			await controllerHelpers.formatApiResponse(401, res, new Error('[[2factor:second-factor-required]]'));
 		}
 	} else if (tfaEnforcedGroups.length && (await groups.isMemberOfGroups(req.uid, tfaEnforcedGroups)).includes(true)) {
-		if (req.url.startsWith('/admin') || (!req.url.startsWith('/admin') && !req.url.match('2factor'))) {
+		const rel = nconf.get('relative_path') || '';
+		const setupPage = new RegExp(`^${rel}(?:/api)?/(?:user/[^/]+|me)/2factor$`);
+		const enrolmentApi = `${rel}/api/v3/plugins/2factor`;
+		const isAdminPath = requestPath.startsWith(`${rel}/admin`);
+		if (isAdminPath || !(setupPage.test(requestPath) || requestPath.startsWith(enrolmentApi))) {
 			const userslug = await user.getUserField(req.uid, 'userslug');
 			const target = userslug ? `/user/${userslug}/2factor?next=${redirect}` : `/me/2factor?next=${redirect}`;
 			controllerHelpers.redirect(res, target);
