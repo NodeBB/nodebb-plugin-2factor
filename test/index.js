@@ -95,6 +95,97 @@ describe('nodebb-plugin-2factor', () => {
 		});
 	});
 
+	describe('TOTP brute-force protection', () => {
+		const totpKey = 'JBSWY3DPEHPK3PXP';
+		let uid;
+		let jar;
+		let originalLoginAttempts;
+
+		before(async function () {
+			this.timeout(60000);
+			// Capture inside before(): meta.config is not populated at describe-definition time
+			originalLoginAttempts = meta.config.loginAttempts;
+			uid = await user.create({ username: 'tfabfuser', password: 'tfaPass123', gdpr_consent: true });
+			await plugin.save(uid, totpKey);
+
+			// Clear any lockout state left over from earlier test runs so this block is deterministic
+			const ipKeys = await db.scan({ match: 'loginAttempts:ip:*' });
+			const ipLocks = await db.scan({ match: 'lockout:ip:*' });
+			await db.deleteAll([...ipKeys, ...ipLocks, `loginAttempts:${uid}`, `lockout:${uid}`]);
+
+			// Keep the test short: lock out after 2 attempts instead of the default 5
+			meta.config.loginAttempts = 2;
+
+			const login = await helpers.loginUser('tfabfuser', 'tfaPass123');
+			jar = login.jar;
+		});
+
+		after(async () => {
+			meta.config.loginAttempts = originalLoginAttempts;
+			await db.deleteAll([`loginAttempts:${uid}`, `lockout:${uid}`]);
+		});
+
+		it('should count a failed TOTP attempt toward loginAttempts', async function () {
+			this.timeout(60000);
+			const result = await request.post(`${nconf.get('url')}/login/2fa/totp`, {
+				body: { code: 'abcdef' },
+				jar,
+				maxRedirect: 0,
+				redirect: 'manual',
+			});
+			assert.ok([302, 307].includes(result.response.statusCode));
+			assert.ok(result.response.headers.location.includes('/login/2fa/totp'));
+
+			// The failed attempt must be counted (previously the counter was deleted on failure)
+			assert.strictEqual(await db.get(`loginAttempts:${uid}`), '1');
+			assert.ok(!(await db.exists(`lockout:${uid}`)));
+		});
+
+		it('should lock the account after repeated failed TOTP attempts', async function () {
+			this.timeout(60000);
+			// loginAttempts is 2: one attempt already counted above, two more trips the lockout
+			for (let i = 0; i < 2; i++) {
+				await request.post(`${nconf.get('url')}/login/2fa/totp`, {
+					body: { code: 'abcdef' },
+					jar,
+					maxRedirect: 0,
+					redirect: 'manual',
+			});
+			}
+
+			assert.ok(await db.exists(`lockout:${uid}`), 'account lockout should be set');
+			// The attempt counter is cleared when the account gets locked (core behaviour)
+			assert.ok(!(await db.exists(`loginAttempts:${uid}`)));
+		});
+
+		it('should reject even the correct TOTP code while locked, and clear attempts on success after unlock', async function () {
+			this.timeout(60000);
+			const totp = notp.totp.gen(totpKey);
+
+			// Correct code, but the account is locked -> still rejected
+			const blocked = await request.post(`${nconf.get('url')}/login/2fa/totp`, {
+				body: { code: totp },
+				jar,
+				maxRedirect: 0,
+				redirect: 'manual',
+			});
+			assert.ok(blocked.response.headers.location.includes('/login/2fa/totp'));
+			assert.ok(await db.exists(`lockout:${uid}`), 'lockout should persist through a rejected attempt');
+
+			// Simulate the lockout expiry, then the correct code succeeds and resets counters
+			await db.deleteAll([`loginAttempts:${uid}`, `lockout:${uid}`]);
+			const ok = await request.post(`${nconf.get('url')}/login/2fa/totp`, {
+				body: { code: totp },
+				jar,
+				maxRedirect: 0,
+				redirect: 'manual',
+			});
+			assert.ok([302, 307].includes(ok.response.statusCode));
+			assert.ok(!ok.response.headers.location.includes('/login/2fa/totp'));
+			assert.ok(!(await db.exists(`loginAttempts:${uid}`)), 'successful login should clear attempt counters');
+		});
+	});
+
 	describe('TOTP enrolment via REST (enforced group)', () => {
 		const groupName = '2fa-enforced-group';
 		let uid;
