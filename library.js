@@ -24,7 +24,13 @@ const SocketPlugins = nodebb.require('./src/socket.io/plugins');
 
 const atob = base64str => Buffer.from(base64str, 'base64').toString('binary');
 const guard = (path) => {
-	let url = new URL(path, nconf.get('url'));
+	let url;
+	try {
+		url = new URL(path, nconf.get('url'));
+	} catch (err) {
+		// "//" for example is not a valid address
+		return nconf.get('url');
+	}
 	url = url.hostname === nconf.get('url_parsed').hostname ? url : nconf.get('url');
 
 	return url.toString();
@@ -60,7 +66,7 @@ plugin.init = async (params) => {
 	// 2fa Login
 	hostHelpers.setupPageRoute(router, '/login/2fa', [hostMiddleware.ensureLoggedIn], controllers.renderChoices);
 	hostHelpers.setupPageRoute(router, '/login/2fa/totp', [hostMiddleware.ensureLoggedIn], controllers.renderTotpChallenge);
-	router.post('/login/2fa/totp', hostMiddleware.ensureLoggedIn, controllers.processTotpLogin, async (req, res) => {
+	router.post('/login/2fa/totp', hostMiddleware.ensureLoggedIn, controllers.processTotpLogin, hostHelpers.tryRoute(async (req, res) => {
 		req.session.tfa = true;
 		const now = Date.now();
 		req.session.meta.datetime = now;
@@ -73,16 +79,16 @@ plugin.init = async (params) => {
 
 		user.auth.addSession(req.uid, req.sessionID, req.session.meta.uuid);
 		res.redirect(guard(nconf.get('relative_path') + (req.query.next || '/')));
-	});
+	}));
 	hostHelpers.setupPageRoute(router, '/login/2fa/authn', [hostMiddleware.ensureLoggedIn], controllers.renderAuthnChallenge);
 
 	// 2fa backups codes
 	hostHelpers.setupPageRoute(router, '/login/2fa/backup', [hostMiddleware.ensureLoggedIn], controllers.renderBackup);
-	router.post('/login/2fa/backup', hostMiddleware.ensureLoggedIn, controllers.processBackup, async (req, res) => {
+	router.post('/login/2fa/backup', hostMiddleware.ensureLoggedIn, controllers.processBackup, hostHelpers.tryRoute(async (req, res) => {
 		req.session.tfa = true;
 		await plugin.grantTrust(req, res);
 		res.redirect(guard(nconf.get('relative_path') + (req.query.next || '/')));
-	});
+	}));
 	router.put('/login/2fa/backup', hostMiddleware.requireUser, middlewares.requireSecondFactor, hostMiddleware.applyCSRF, controllers.generateBackupCodes);
 
 	// Websockets

@@ -95,6 +95,45 @@ describe('nodebb-plugin-2factor', () => {
 		});
 	});
 
+	describe('return address after the second factor (?next=)', () => {
+		const totpKey = 'JBSWY3DPEHPK3PXP';
+
+		before(async function () {
+			this.timeout(30000);
+			const uid = await user.create({ username: 'tfanextuser', password: 'tfaPass123', gdpr_consent: true });
+			await plugin.save(uid, totpKey);
+		});
+
+		it('should redirect to the forum if the address is not valid', async function () {
+			this.timeout(30000);
+			const { jar } = await helpers.loginUser('tfanextuser', 'tfaPass123');
+			const relativePath = nconf.get('relative_path');
+			nconf.set('relative_path', ''); // in a subfolder "//" becomes "/forum//", which is valid
+			try {
+				const result = await request.post(`${nconf.get('url')}/login/2fa/totp?next=//`, {
+					body: { code: notp.totp.gen(totpKey) },
+					jar,
+					maxRedirect: 0,
+					redirect: 'manual',
+					timeout: 5000,
+				});
+				assert.equal(result.response.statusCode, 302);
+				assert.equal(result.response.headers.location, nconf.get('url'));
+
+				// opening the page again once logged in
+				const again = await request.get(`${nconf.get('url')}/login/2fa/totp?next=//`, {
+					jar,
+					maxRedirect: 0,
+					redirect: 'manual',
+				});
+				assert.equal(again.response.statusCode, 302);
+				assert.equal(again.response.headers.location, nconf.get('url'));
+			} finally {
+				nconf.set('relative_path', relativePath);
+			}
+		});
+	});
+
 	describe('TOTP brute-force protection', () => {
 		const totpKey = 'JBSWY3DPEHPK3PXP';
 		let uid;
